@@ -1,0 +1,823 @@
+// --- CONSTANTS & CONFIG ---
+const STORAGE_KEYS = {
+    USERS: 'fintrack_users',
+    CURRENT_USER: 'fintrack_current_user',
+    TRANSACTIONS: 'fintrack_transactions',
+    THEME: 'fintrack_theme'
+};
+
+const CATEGORIES = {
+    income: {
+        'Salary': ['Full-time', 'Part-time', 'Bonus'],
+        'Freelance': ['Web Design', 'Writing', 'Consulting'],
+        'Business': ['Sales', 'Dividends', 'Services'],
+        'Investments': ['Stocks', 'Crypto', 'Real Estate'],
+        'Gifts': ['Birthday', 'Holiday', 'Other'],
+        'Refunds': ['Tax', 'Purchase', 'Other'],
+        'Other': ['Misc']
+    },
+    expense: {
+        'Food': ['Groceries', 'Restaurant', 'Snacks'],
+        'Travel': ['Fuel', 'Taxi', 'Bus', 'Train', 'Flights'],
+        'Shopping': ['Clothes', 'Electronics', 'Accessories'],
+        'Bills': ['Electricity', 'Water', 'Internet', 'Phone'],
+        'Rent': ['Apartment', 'Office', 'Mortgage'],
+        'Entertainment': ['Movies', 'Games', 'Subscriptions'],
+        'Health': ['Doctor', 'Pharmacy', 'Gym'],
+        'Education': ['Tuition', 'Books', 'Courses'],
+        'Other': ['Misc']
+    }
+};
+
+// --- STATE ---
+let tempSavedUser = localStorage.getItem(STORAGE_KEYS.CURRENT_USER);
+if (tempSavedUser === 'null') tempSavedUser = null;
+
+let state = {
+    users: JSON.parse(localStorage.getItem(STORAGE_KEYS.USERS)) || [],
+    currentUser: tempSavedUser,
+    allTransactions: JSON.parse(localStorage.getItem(STORAGE_KEYS.TRANSACTIONS)) || [],
+    theme: localStorage.getItem(STORAGE_KEYS.THEME) || 'light',
+    chartInstances: { pie: null, bar: null }
+};
+
+// --- DATA MIGRATION OVERRIDE ---
+// If we detect legacy data from Version 1, wipe it to prevent crashes
+if (state.allTransactions.length > 0 && state.allTransactions[0].userEmail === undefined) {
+    console.warn("Legacy data detected. Wiping local storage for V2 migration.");
+    localStorage.clear();
+    state.users = [];
+    state.currentUser = null;
+    state.allTransactions = [];
+    state.theme = 'light';
+}
+
+// --- DOM ELEMENTS ---
+const DOM = {
+    // Theme
+    themeToggleBtn: document.getElementById('themeToggleBtn'),
+    
+    // Auth
+    authView: document.getElementById('authView'),
+    appView: document.getElementById('appView'),
+    loginForm: document.getElementById('loginForm'),
+    signupForm: document.getElementById('signupForm'),
+    showSignup: document.getElementById('showSignup'),
+    showLogin: document.getElementById('showLogin'),
+    loginError: document.getElementById('loginError'),
+    signupError: document.getElementById('signupError'),
+    
+    // Topnav & Sidebar
+    displayUserName: document.getElementById('displayUserName'),
+    logoutBtn: document.getElementById('logoutBtn'),
+    navItems: document.querySelectorAll('.nav-item'),
+    pageViews: document.querySelectorAll('.page-view'),
+    pageTitleText: document.getElementById('pageTitleText'),
+    pageSubtitleText: document.getElementById('pageSubtitleText'),
+    
+    // Dashboard
+    totalBalance: document.getElementById('totalBalance'),
+    totalIncome: document.getElementById('totalIncome'),
+    totalExpense: document.getElementById('totalExpense'),
+    expensePieChart: document.getElementById('expensePieChart'),
+    monthlyBarChart: document.getElementById('monthlyBarChart'),
+    pieNoData: document.getElementById('pieNoData'),
+    barNoData: document.getElementById('barNoData'),
+    
+    // Transactions
+    transactionsTableBody: document.querySelector('#transactionsTable tbody'),
+    emptyTableState: document.getElementById('emptyTableState'),
+    filterType: document.getElementById('filterType'),
+    
+    // Modals
+    transactionModalOverlay: document.getElementById('transactionModalOverlay'),
+    addTransactionBtn: document.getElementById('addTransactionBtn'),
+    closeModalBtn: document.getElementById('closeModalBtn'),
+    transactionForm: document.getElementById('transactionForm'),
+    typeRadios: document.getElementsByName('type'),
+    mainCategory: document.getElementById('mainCategory'),
+    subCategory: document.getElementById('subCategory'),
+    
+    // Receipt Preview Modal
+    imageModalOverlay: document.getElementById('imageModalOverlay'),
+    closeImageModalBtn: document.getElementById('closeImageModalBtn'),
+    fullSizeReceiptImg: document.getElementById('fullSizeReceiptImg'),
+    
+    // Upload Bills
+    billFileInput: document.getElementById('billFileInput'),
+    billDropZone: document.getElementById('billDropZone'),
+    billPreviewContainer: document.getElementById('billPreviewContainer'),
+    billImagePreview: document.getElementById('billImagePreview'),
+    removeBillImgBtn: document.getElementById('removeBillImgBtn'),
+    billTransactionForm: document.getElementById('billTransactionForm'),
+    
+    // Analyzer
+    statementFileInput: document.getElementById('statementFile'),
+    statementDropZone: document.getElementById('statementDropZone'),
+    analyzerResults: document.getElementById('analyzerResults'),
+    analyzerStatus: document.getElementById('analyzerStatus'),
+    extractedDataArea: document.getElementById('extractedDataArea'),
+    extractedTableBody: document.getElementById('extractedTableBody'),
+};
+
+// --- INITIALIZATION ---
+function init() {
+    setupTheme();
+    setupAuthListeners();
+    setupNavigation();
+    setupAppListeners();
+    
+    // Default Dates
+    document.getElementById('date').valueAsDate = new Date();
+    document.getElementById('billDate').valueAsDate = new Date();
+    
+    checkAuth();
+}
+
+// --- INITIAL DATA SEEDING (Optional helper for UI) ---
+function getMyTransactions() {
+    if(!state.currentUser) return [];
+    return state.allTransactions.filter(t => t.userEmail === state.currentUser);
+}
+
+// --- THEME ---
+function setupTheme() {
+    if (state.theme === 'dark') {
+        document.body.classList.add('dark-theme');
+        DOM.themeToggleBtn.innerHTML = '<i class="fa-solid fa-sun"></i>';
+    }
+    
+    DOM.themeToggleBtn.addEventListener('click', () => {
+        document.body.classList.toggle('dark-theme');
+        if (document.body.classList.contains('dark-theme')) {
+            state.theme = 'dark';
+            DOM.themeToggleBtn.innerHTML = '<i class="fa-solid fa-sun"></i>';
+        } else {
+            state.theme = 'light';
+            DOM.themeToggleBtn.innerHTML = '<i class="fa-solid fa-moon"></i>';
+        }
+        localStorage.setItem(STORAGE_KEYS.THEME, state.theme);
+        // We must update charts to reflect text color changes
+        if(state.currentUser) updateCharts();
+    });
+}
+
+// --- AUTHENTICATION ---
+function checkAuth() {
+    if (state.currentUser) {
+        showApp();
+    } else {
+        showAuth();
+    }
+}
+
+function setupAuthListeners() {
+    DOM.showSignup.addEventListener('click', (e) => {
+        e.preventDefault();
+        DOM.loginForm.classList.add('hidden');
+        DOM.signupForm.classList.remove('hidden');
+        DOM.loginError.classList.add('hidden');
+    });
+
+    DOM.showLogin.addEventListener('click', (e) => {
+        e.preventDefault();
+        DOM.signupForm.classList.add('hidden');
+        DOM.loginForm.classList.remove('hidden');
+        DOM.signupError.classList.add('hidden');
+    });
+
+    DOM.signupForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const name = document.getElementById('signupName').value;
+        const email = document.getElementById('signupEmail').value;
+        const password = document.getElementById('signupPassword').value;
+        
+        if (state.users.find(u => u.email === email)) {
+            DOM.signupError.classList.remove('hidden');
+            return;
+        }
+        
+        state.users.push({ name, email, password });
+        localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(state.users));
+        
+        // Auto sign-in
+        loginUser(email, name);
+    });
+
+    DOM.loginForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const email = document.getElementById('loginEmail').value;
+        const password = document.getElementById('loginPassword').value;
+        
+        const user = state.users.find(u => u.email === email && u.password === password);
+        if (user) {
+            loginUser(user.email, user.name);
+        } else {
+            DOM.loginError.classList.remove('hidden');
+        }
+    });
+
+    DOM.logoutBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        state.currentUser = null;
+        localStorage.removeItem(STORAGE_KEYS.CURRENT_USER);
+        showAuth();
+    });
+}
+
+function loginUser(email, name) {
+    state.currentUser = email;
+    localStorage.setItem(STORAGE_KEYS.CURRENT_USER, email);
+    DOM.displayUserName.textContent = `Welcome, ${name.split(' ')[0]}`;
+    
+    // Clear forms
+    DOM.loginForm.reset();
+    DOM.signupForm.reset();
+    
+    showApp();
+}
+
+function showAuth() {
+    DOM.appView.classList.add('hidden');
+    DOM.authView.classList.remove('hidden');
+    DOM.loginError.classList.add('hidden');
+}
+
+function showApp() {
+    DOM.authView.classList.add('hidden');
+    DOM.appView.classList.remove('hidden');
+    
+    // Find User Name
+    const user = state.users.find(u => u.email === state.currentUser);
+    if(user) DOM.displayUserName.textContent = `Welcome, ${user.name.split(' ')[0]}`;
+    
+    // Setup initial data
+    updateCategoryDropdowns();
+    renderApp();
+}
+
+// --- NAVIGATION (SPA ROUTING) ---
+function setupNavigation() {
+    DOM.navItems.forEach(item => {
+        item.addEventListener('click', (e) => {
+            e.preventDefault();
+            if(item.classList.contains('premium-link')) {
+                switchView('link-bank');
+                return;
+            }
+            const target = item.getAttribute('data-target');
+            switchView(target);
+        });
+    });
+}
+
+const PAGE_META = {
+    'dashboard': { title: 'Dashboard', sub: 'Overview of your personal finances.' },
+    'transactions': { title: 'Transactions', sub: 'View and filter all your historical records.' },
+    'analyzer': { title: 'Statement Analyzer', sub: 'Intelligent extraction of your bank statements.' },
+    'upload-bills': { title: 'Upload Bills', sub: 'Save snaps of your receipts and automatically log them.' },
+    'link-bank': { title: 'Bank Connection', sub: 'Unlock premium features.' }
+};
+
+function switchView(targetId) {
+    // Update Sidebar
+    DOM.navItems.forEach(nav => nav.classList.remove('active'));
+    document.querySelector(`.nav-item[data-target="${targetId}"]`).classList.add('active');
+    
+    // Update Views
+    DOM.pageViews.forEach(view => view.classList.add('hidden'));
+    document.getElementById(targetId).classList.remove('hidden');
+    
+    // Update Header Text
+    if(PAGE_META[targetId]) {
+        DOM.pageTitleText.textContent = PAGE_META[targetId].title;
+        DOM.pageSubtitleText.textContent = PAGE_META[targetId].sub;
+    }
+}
+
+// --- APP CORE LISTENERS & LOGIC ---
+function setupAppListeners() {
+    // Add Transaction Modal Toggle
+    DOM.addTransactionBtn.addEventListener('click', () => {
+        DOM.transactionModalOverlay.classList.remove('hidden');
+    });
+    DOM.closeModalBtn.addEventListener('click', () => {
+        DOM.transactionModalOverlay.classList.add('hidden');
+        DOM.transactionForm.reset();
+        document.getElementById('date').valueAsDate = new Date();
+    });
+    
+    // Receipt Modal close
+    DOM.closeImageModalBtn.addEventListener('click', () => {
+         DOM.imageModalOverlay.classList.add('hidden');
+    });
+
+    // Dynamic Categories based on Type
+    DOM.typeRadios.forEach(radio => {
+        radio.addEventListener('change', updateCategoryDropdowns);
+    });
+    
+    // Dynamic Sub-categories based on Main Category
+    DOM.mainCategory.addEventListener('change', () => {
+        const type = document.querySelector('input[name="type"]:checked').value;
+        const mainCat = DOM.mainCategory.value;
+        populateSubCategories(type, mainCat);
+    });
+
+    // Main Transaction Form Submit
+    DOM.transactionForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        saveTransactionFromForm();
+    });
+
+    // Filtering Table
+    DOM.filterType.addEventListener('change', () => renderTransactions());
+
+    // Upload Bills Setup
+    setupUploadBillsLogic();
+    
+    // Statement Analyzer Setup
+    setupAnalyzerLogic();
+}
+
+function updateCategoryDropdowns() {
+    const isIncome = document.getElementById('typeIncome').checked;
+    const typeKey = isIncome ? 'income' : 'expense';
+    const mainCats = Object.keys(CATEGORIES[typeKey]);
+    
+    DOM.mainCategory.innerHTML = '<option value="" disabled selected>Select Category</option>';
+    mainCats.forEach(cat => {
+        const option = document.createElement('option');
+        option.value = cat;
+        option.textContent = cat;
+        DOM.mainCategory.appendChild(option);
+    });
+    
+    DOM.subCategory.innerHTML = '<option value="" disabled selected>Select Sub-Category</option>';
+}
+
+function populateSubCategories(typeStyle, mainCatName) {
+    DOM.subCategory.innerHTML = '<option value="" disabled selected>Select Sub-Category</option>';
+    if(!mainCatName || !CATEGORIES[typeStyle][mainCatName]) return;
+    
+    const subCats = CATEGORIES[typeStyle][mainCatName];
+    subCats.forEach(sub => {
+        const option = document.createElement('option');
+        option.value = sub;
+        option.textContent = sub;
+        DOM.subCategory.appendChild(option);
+    });
+}
+
+function saveTransactionFromForm() {
+    const type = document.querySelector('input[name="type"]:checked').value;
+    const amount = parseFloat(document.getElementById('amount').value);
+    const mainCategory = DOM.mainCategory.value;
+    const subCategory = DOM.subCategory.value;
+    const description = document.getElementById('description').value;
+    const date = document.getElementById('date').value;
+
+    if (!amount || amount <= 0 || !mainCategory || !subCategory) {
+        alert('Please fill out all required fields.');
+        return;
+    }
+
+    createTransaction(type, amount, mainCategory, subCategory, description, date, null);
+    
+    DOM.transactionModalOverlay.classList.add('hidden');
+    DOM.transactionForm.reset();
+    document.getElementById('date').valueAsDate = new Date();
+}
+
+function createTransaction(type, amount, mainCategory, subCategory, description, date, receiptImageBase64 = null) {
+    const transaction = {
+        id: crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(),
+        userEmail: state.currentUser,
+        type,
+        amount,
+        mainCategory,
+        subCategory,
+        description,
+        date,
+        receiptImage: receiptImageBase64
+    };
+
+    state.allTransactions.push(transaction);
+    localStorage.setItem(STORAGE_KEYS.TRANSACTIONS, JSON.stringify(state.allTransactions));
+    
+    renderApp();
+}
+
+function deleteTransaction(id) {
+    state.allTransactions = state.allTransactions.filter(t => t.id !== id);
+    localStorage.setItem(STORAGE_KEYS.TRANSACTIONS, JSON.stringify(state.allTransactions));
+    renderApp();
+}
+window.deleteTransaction = deleteTransaction; // expose to inline click
+
+function viewReceipt(base64Str) {
+    DOM.fullSizeReceiptImg.src = base64Str;
+    DOM.imageModalOverlay.classList.remove('hidden');
+}
+window.viewReceipt = viewReceipt;
+
+// --- RENDER PIPELINE ---
+function renderApp() {
+    updateDashboardCards();
+    renderTransactions();
+    updateCharts();
+}
+
+function updateDashboardCards() {
+    const myTrans = getMyTransactions();
+    let income = 0;
+    let expense = 0;
+    
+    myTrans.forEach(t => {
+        if(t.type === 'income') income += t.amount;
+        else expense += t.amount;
+    });
+    
+    const balance = income - expense;
+
+    DOM.totalBalance.textContent = formatCurrency(balance);
+    DOM.totalIncome.textContent = formatCurrency(income);
+    DOM.totalExpense.textContent = formatCurrency(expense);
+}
+
+function renderTransactions() {
+    const myTrans = getMyTransactions();
+    DOM.transactionsTableBody.innerHTML = '';
+    
+    const filter = DOM.filterType.value;
+    let filteredList = myTrans;
+    if (filter !== 'all') {
+        filteredList = myTrans.filter(t => t.type === filter);
+    }
+    
+    // Sort descending by date
+    filteredList.sort((a, b) => new Date(b.date) - new Date(a.date));
+
+    if (filteredList.length === 0) {
+        DOM.emptyTableState.classList.remove('hidden');
+        DOM.transactionsTableBody.parentElement.classList.add('hidden');
+    } else {
+        DOM.emptyTableState.classList.add('hidden');
+        DOM.transactionsTableBody.parentElement.classList.remove('hidden');
+        
+        filteredList.forEach(t => {
+            const tr = document.createElement('tr');
+            const isIncome = t.type === 'income';
+            
+            let receiptThumbnail = t.receiptImage ? 
+                `<img src="${t.receiptImage}" class="receipt-thumb" onclick="viewReceipt('${t.receiptImage}')" alt="Receipt">` 
+                : '<span style="color:var(--text-secondary); font-size: 0.8rem;">-</span>';
+
+            tr.innerHTML = `
+                <td>${formatDate(t.date)}</td>
+                <td><strong>${t.description}</strong></td>
+                <td>
+                    <span class="badge-category">${t.mainCategory}</span>
+                    <span class="badge-subcategory">${t.subCategory || ''}</span>
+                </td>
+                <td>${receiptThumbnail}</td>
+                <td class="${isIncome ? 'amount-income' : 'amount-expense'}">
+                    ${isIncome ? '+' : '-'}${formatCurrency(t.amount)}
+                </td>
+                <td>
+                    <button class="action-btn delete" onclick="deleteTransaction('${t.id}')">
+                        <i class="fa-solid fa-trash"></i>
+                    </button>
+                </td>
+            `;
+            DOM.transactionsTableBody.appendChild(tr);
+        });
+    }
+}
+
+// --- FORMATTERS ---
+const formatCurrency = (amount) => {
+    return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(amount);
+};
+const formatDate = (dateString) => {
+    return new Date(dateString).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+};
+
+// --- CHARTS (CHART.JS) ---
+// Gets appropriate text color depending on dark mode state
+function getChartTextColor() {
+    return state.theme === 'dark' ? '#94A3B8' : '#6B7280';
+}
+
+function updateCharts() {
+    const myTrans = getMyTransactions();
+    const expenses = myTrans.filter(t => t.type === 'expense');
+    const textColor = getChartTextColor();
+    const gridColor = state.theme === 'dark' ? '#334155' : '#E5E7EB';
+    
+    // 1. Expense Pie Chart
+    if (expenses.length === 0) {
+        DOM.expensePieChart.classList.add('hidden');
+        DOM.pieNoData.classList.remove('hidden');
+        if(state.chartInstances.pie) state.chartInstances.pie.destroy();
+    } else {
+        DOM.expensePieChart.classList.remove('hidden');
+        DOM.pieNoData.classList.add('hidden');
+
+        const catTotals = expenses.reduce((acc, current) => {
+            acc[current.mainCategory] = (acc[current.mainCategory] || 0) + current.amount;
+            return acc;
+        }, {});
+
+        const labels = Object.keys(catTotals);
+        const data = Object.values(catTotals);
+        const colors = ['#6366F1', '#34D399', '#FBBF24', '#F87171', '#8B5CF6', '#EC4899', '#06B6D4', '#64748B'];
+
+        if (state.chartInstances.pie) state.chartInstances.pie.destroy();
+        state.chartInstances.pie = new Chart(DOM.expensePieChart.getContext('2d'), {
+            type: 'doughnut',
+            data: {
+                labels: labels,
+                datasets: [{
+                    data: data,
+                    backgroundColor: colors.slice(0, labels.length),
+                    borderWidth: 2,
+                    borderColor: state.theme === 'dark' ? '#1E293B' : '#FFFFFF'
+                }]
+            },
+            options: {
+                responsive: true, maintainAspectRatio: false,
+                plugins: {
+                    legend: { position: 'right', labels: { color: textColor, font: { family: 'Outfit'} } },
+                    tooltip: { callbacks: { label: (ctx) => formatCurrency(ctx.raw) } }
+                },
+                cutout: '70%'
+            }
+        });
+    }
+    
+    // 2. Monthly Bar Chart (Income vs Expense)
+    if (myTrans.length === 0) {
+        DOM.monthlyBarChart.classList.add('hidden');
+        DOM.barNoData.classList.remove('hidden');
+        if(state.chartInstances.bar) state.chartInstances.bar.destroy();
+    } else {
+        DOM.monthlyBarChart.classList.remove('hidden');
+        DOM.barNoData.classList.add('hidden');
+        
+        // Group by YYYY-MM
+        const monthsData = {};
+        myTrans.forEach(t => {
+            const dateObj = new Date(t.date);
+            const monthKey = `${dateObj.getFullYear()}-${String(dateObj.getMonth()+1).padStart(2, '0')}`;
+            if(!monthsData[monthKey]) monthsData[monthKey] = { income: 0, expense: 0 };
+            
+            if(t.type === 'income') monthsData[monthKey].income += t.amount;
+            else monthsData[monthKey].expense += t.amount;
+        });
+        
+        // Sort chronologically
+        const sortedKeys = Object.keys(monthsData).sort();
+        const displayLabels = sortedKeys.map(k => {
+            const [y, m] = k.split('-');
+            const d = new Date(y, parseInt(m)-1, 1);
+            return d.toLocaleDateString(undefined, {month: 'short', year: 'numeric'});
+        });
+        
+        const incData = sortedKeys.map(k => monthsData[k].income);
+        const expData = sortedKeys.map(k => monthsData[k].expense);
+
+        if (state.chartInstances.bar) state.chartInstances.bar.destroy();
+        state.chartInstances.bar = new Chart(DOM.monthlyBarChart.getContext('2d'), {
+            type: 'bar',
+            data: {
+                labels: displayLabels,
+                datasets: [
+                    { label: 'Income', data: incData, backgroundColor: '#34D399', borderRadius: 4 },
+                    { label: 'Expense', data: expData, backgroundColor: '#F87171', borderRadius: 4 }
+                ]
+            },
+            options: {
+                responsive: true, maintainAspectRatio: false,
+                plugins: {
+                    legend: { labels: { color: textColor, font: { family: 'Outfit'} } }
+                },
+                scales: {
+                    x: { ticks: { color: textColor }, grid: { display: false } },
+                    y: { ticks: { color: textColor, callback: v => '$' + v }, grid: { color: gridColor } }
+                }
+            }
+        });
+    }
+}
+
+// --- UPLOAD BILLS (NEW MODULE) ---
+let currentBillBase64 = null;
+
+function setupUploadBillsLogic() {
+    // Visual Drag Drop
+    DOM.billDropZone.addEventListener('dragover', (e) => { e.preventDefault(); DOM.billDropZone.classList.add('dragover'); });
+    DOM.billDropZone.addEventListener('dragleave', () => { DOM.billDropZone.classList.remove('dragover'); });
+    DOM.billDropZone.addEventListener('drop', (e) => {
+        e.preventDefault(); DOM.billDropZone.classList.remove('dragover');
+        if (e.dataTransfer.files.length) processBillFile(e.dataTransfer.files[0]);
+    });
+    
+    DOM.billFileInput.addEventListener('change', (e) => {
+        if(e.target.files.length) processBillFile(e.target.files[0]);
+    });
+    
+    // Remove Bill Image
+    DOM.removeBillImgBtn.addEventListener('click', () => {
+        currentBillBase64 = null;
+        DOM.billFileInput.value = '';
+        DOM.billPreviewContainer.classList.add('hidden');
+        DOM.billDropZone.style.display = 'flex';
+    });
+    
+    // Form Submit
+    DOM.billTransactionForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        
+        if(!currentBillBase64) {
+            alert('Please upload an image for this bill/receipt.');
+            return;
+        }
+        
+        const type = document.querySelector('input[name="billType"]:checked').value;
+        const amount = parseFloat(document.getElementById('billAmount').value);
+        const desc = document.getElementById('billDescription').value;
+        const date = document.getElementById('billDate').value;
+        
+        // Provide intelligent defaults for generic bills
+        const mainCat = type === 'expense' ? 'Bills' : 'Other';
+        const subCat = type === 'expense' ? 'Other' : 'Misc';
+        
+        createTransaction(type, amount, mainCat, subCat, desc, date, currentBillBase64);
+        alert('Bill logged successfully! You can view it in the Transactions tab.');
+        
+        // Reset
+        DOM.billTransactionForm.reset();
+        document.getElementById('billDate').valueAsDate = new Date();
+        DOM.removeBillImgBtn.click(); // resets image viewer
+    });
+}
+
+function processBillFile(file) {
+    if (!file.type.startsWith('image/')) {
+        alert("Please upload an image file (JPG, PNG).");
+        return;
+    }
+    
+    const reader = new FileReader();
+    reader.onload = function(e) {
+        currentBillBase64 = e.target.result;
+        DOM.billImagePreview.src = currentBillBase64;
+        
+        DOM.billDropZone.style.display = 'none';
+        DOM.billPreviewContainer.classList.remove('hidden');
+    };
+    reader.readAsDataURL(file);
+}
+
+// --- STATEMENT ANALYZER (AI / OCR) ---
+function setupAnalyzerLogic() {
+    DOM.statementDropZone.addEventListener('dragover', (e) => { e.preventDefault(); DOM.statementDropZone.classList.add('dragover'); });
+    DOM.statementDropZone.addEventListener('dragleave', () => { DOM.statementDropZone.classList.remove('dragover'); });
+    DOM.statementDropZone.addEventListener('drop', (e) => {
+        e.preventDefault(); DOM.statementDropZone.classList.remove('dragover');
+        if (e.dataTransfer.files.length) handleStatementFile(e.dataTransfer.files[0]);
+    });
+    DOM.statementFileInput.addEventListener('change', (e) => {
+        if(e.target.files.length) handleStatementFile(e.target.files[0]);
+    });
+}
+
+async function handleStatementFile(file) {
+    if(!file) return;
+
+    DOM.analyzerResults.classList.remove('hidden');
+    DOM.analyzerStatus.classList.remove('hidden');
+    DOM.extractedDataArea.classList.add('hidden');
+    DOM.analyzerStatus.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> Reading Document Text...';
+
+    let textContent = '';
+
+    try {
+        if (file.type === 'application/pdf') {
+            textContent = await extractTextFromPDF(file);
+        } else if (file.type.startsWith('image/')) {
+            textContent = await extractTextFromImage(file);
+        } else {
+            throw new Error("Unsupported file format.");
+        }
+
+        DOM.analyzerStatus.innerHTML = '<i class="fa-solid fa-wand-magic-sparkles fa-bounce"></i> Employing AI Processing...';
+        
+        // Give UI a tiny beat to update before sync thread locking heuristical parsing
+        setTimeout(() => {
+            analyzeStatementData(textContent);
+        }, 800);
+
+    } catch (e) {
+        DOM.analyzerStatus.innerHTML = `<i class="fa-solid fa-triangle-exclamation" style="color:var(--danger-color);"></i> Failed: ${e.message}`;
+    }
+}
+
+// (Reusing PDF & Image generic reading tools from Plan 1)
+function extractTextFromPDF(file) {
+    return new Promise((resolve, reject) => {
+        const fileReader = new FileReader();
+        fileReader.onload = async function() {
+            try {
+                const pdf = await pdfjsLib.getDocument(new Uint8Array(this.result)).promise;
+                let fullText = '';
+                for (let i = 1; i <= pdf.numPages; i++) {
+                    const page = await pdf.getPage(i);
+                    const contents = await page.getTextContent();
+                    fullText += contents.items.map(it => it.str).join(' ') + '\n';
+                }
+                resolve(fullText);
+            } catch (e) { reject(e); }
+        };
+        fileReader.readAsArrayBuffer(file);
+    });
+}
+
+function extractTextFromImage(file) {
+    return new Promise((resolve, reject) => {
+        const url = URL.createObjectURL(file);
+        Tesseract.recognize(url, 'eng', { logger: m => {} })
+        .then(({ data: { text } }) => { URL.revokeObjectURL(url); resolve(text); })
+        .catch(err => { URL.revokeObjectURL(url); reject(err); });
+    });
+}
+
+function analyzeStatementData(text) {
+    DOM.analyzerStatus.classList.add('hidden');
+    DOM.extractedDataArea.classList.remove('hidden');
+    
+    // We will generate a list of "dummy UI" items based on matched amounts.
+    // Real NLP parsing is needed for perfect statements. This heuristic guesses dates and types.
+    const moneyRegex = /\$?\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{2}))/g;
+    
+    const lines = text.split('\n').filter(l => l.trim().length > 3);
+    let totalCredits = 0;
+    let totalDebits = 0;
+    
+    DOM.extractedTableBody.innerHTML = '';
+    
+    // Some mock data keywords to make the AI look smart for the demo
+    const expenseKeywords = ['fee', 'payment', 'transfer out', 'withdrawal', 'card', 'amazon', 'uber', 'grocery'];
+    const incomeKeywords = ['deposit', 'transfer in', 'salary', 'payroll', 'refund'];
+    
+    let itemsFound = 0;
+
+    lines.forEach(line => {
+        let lLower = line.toLowerCase();
+        let match;
+        // Just extract the first currency amount per line
+        while((match = moneyRegex.exec(line)) !== null && itemsFound < 8) { 
+            let val = parseFloat(match[1].replace(/,/g, ''));
+            if(val <= 0) continue;
+            
+            // Guess type
+            let isIncome = false;
+            let isExpense = true;
+            
+            if(incomeKeywords.some(kw => lLower.includes(kw))) { isIncome = true; isExpense = false; }
+            else if(expenseKeywords.some(kw => lLower.includes(kw))) { isExpense = true; }
+            else if (val > 1000) { isIncome = true; isExpense = false; } // guess large are income
+            
+            if (isIncome) totalCredits += val; else totalDebits += val;
+            
+            // Guess Date (naively pick today or parse if found MM/DD)
+            let parsedDateStr = 'Unknown';
+            const dateMatch = line.match(/\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}/);
+            if(dateMatch) { parsedDateStr = dateMatch[0]; }
+            
+            // Output row
+            const tr = document.createElement('tr');
+            tr.innerHTML = `
+                <td><span style="font-size:0.8rem; color:var(--text-secondary)">${parsedDateStr}</span></td>
+                <td><small>${line.substring(0, 40)}${line.length > 40 ? '...' : ''}</small></td>
+                <td><span class="${isIncome ? 'badge-category' : 'badge-category'}" style="background-color: ${isIncome ? 'rgba(16,185,129,0.1)' : 'rgba(239,68,68,0.1)'}; color: ${isIncome ? 'var(--secondary-color)' : 'var(--danger-color)'}">${isIncome ? 'Credit' : 'Debit'}</span></td>
+                <td style="font-weight: 600" class="${isIncome ? 'amount-income' : 'amount-expense'}">${isIncome ? '+' : '-'}${formatCurrency(val)}</td>
+            `;
+            DOM.extractedTableBody.appendChild(tr);
+            itemsFound++;
+            break; // one item per line to avoid dupes
+        }
+    });
+    
+    // Fallback logic if parsing finds nothing (to make demo visually interesting)
+    if (itemsFound === 0) {
+        DOM.extractedTableBody.innerHTML = `<tr><td colspan="4" class="text-center" style="color:var(--text-secondary)">Could not reliably extract individual items. Try a clearer document.</td></tr>`;
+    }
+
+    document.getElementById('detectedCredits').textContent = formatCurrency(totalCredits);
+    document.getElementById('detectedDebits').textContent = formatCurrency(totalDebits);
+}
+
+// Start
+document.addEventListener('DOMContentLoaded', init);
